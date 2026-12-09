@@ -1,12 +1,14 @@
 import re
 from collections import Counter, defaultdict
 from tqdm import tqdm
-import json
+from json import dump, load
 
 class Tokenizer:
     """A configurable tokenizer supporting BPE and character-level tokenization."""
 
-    def __init__(self, regex_rule:any=None , special_tokens:list=None, allowed_chars:list=None):
+    def __init__(self , special_tokens:list=None, allowed_chars:list=None, loading_bars:bool=False):
+        self.loading_bars = loading_bars
+        self.tokenizer_type = None
 
         # CONFIGURATIONS
         self.allowed_chars = allowed_chars
@@ -17,10 +19,11 @@ class Tokenizer:
             self.regex_rule = None
 
         self.WORD_END = '</w>'
-        self.special_tokens = special_tokens or ['<USER_START>', '<USER_END>', '<AI_START>', '<AI_END>', '<CHAT_START>', '<CHAT_END>', '<COT_START>', '<COT_END>', '<PAD>', '<UNK>', self.WORD_END]
+        self.special_tokens = special_tokens or ['<BOS>', '<EOS>','<USER_START>', '<USER_END>', '<AI_START>', '<AI_END>', '<CHAT_START>', '<CHAT_END>', '<COT_START>', '<COT_END>', '<PAD>', '<UNK>', self.WORD_END]
         self.punctation_tokens = {
             '"': '<DOUBLE_QUOT>',
-            "'": '<SINGLE_QUOT>'
+            "'": '<SINGLE_QUOT>',
+            "\n": '<NEXT_LINE>'
         }
         for punc_tok in self.punctation_tokens.values():
             self.special_tokens.append(punc_tok)
@@ -104,12 +107,12 @@ class Tokenizer:
 
         merge_rules = []
 
-        for i in tqdm(range(num_merges)):
+        for i in tqdm(range(num_merges), disable=not self.loading_bars):
             pairs = self.get_pairs_freq()
             if not pairs:
                 break
 
-            most_frequent_pair = max(pairs, key=pairs.get) # the most frequent pair in the pairs of all words
+            most_frequent_pair = max(pairs, key=pairs.get)
             self.freq_vocab = self.merge_vocab(most_frequent_pair)
             merge_rules.append(most_frequent_pair)
 
@@ -156,51 +159,55 @@ class Tokenizer:
                 raise TypeError("num_merge_rules must be an integer.")
 
             if num_merge_rules < -1:
-                raise ValueError("num_merge_rules mus be -1, 0, or a positive integer.")
+                raise ValueError("num_merge_rules must be -1, 0, or a positive integer.")
 
 
             if not self.allowed_chars:
-                self.allowed_chars = sorted(set(text_to_fit))
+                essential_chars = "<>_/"
+                self.allowed_chars = sorted(set(text_to_fit+essential_chars))
                 self.regex_rule = re.compile(f'[^{re.escape( ''.join(self.allowed_chars) )}]')
             text_to_fit = self.normalize(text_to_fit)
 
 
             if num_merge_rules == 0:
+                self.tokenizer_type = 'character'
 
                 self.build_token_id_mapping()
-
                 self.is_trained = True
 
             elif num_merge_rules == -1:
+                self.tokenizer_type = 'subword'
+
+                self.create_freq_vocab(text_to_fit)
+
                 import statistics
                 num_merges = int(statistics.mean(list(self.freq_vocab.values())) * 100)
                 # num_merges = int(statistics.mode(list(self.freq_vocab.values())))
                 # num_merges = int(statistics.median(list(self.freq_vocab.values())))
-                print(f'num_merges will be {num_merges}')
 
-                self.create_freq_vocab(text_to_fit)
                 self.create_merge_rules(num_merges)
                 self.build_token_id_mapping()
-
                 self.is_trained = True
 
             elif num_merge_rules >= 1:
+                self.tokenizer_type = 'subword'
+
                 self.create_freq_vocab(text_to_fit)
                 self.create_merge_rules(num_merge_rules)
                 self.build_token_id_mapping()
-
                 self.is_trained = True
             
         else:
             raise ValueError(
-                "Tokenizer has already been trained! "
-                "You cannot retrain a tokenizer that is already fitted. "
+                "Tokenizer has been trained already!"
+                "You cannot retrain an already trained tokenizer."
                 "Please create a new instance of the tokenizer or reset it by calling Tokenizer.reset() function."
             )
 
     def reset(self) -> None:
-        """Resets tokenizer parameters to default and makes it trainable again (congigurations will not be reset)."""
+        """Resets tokenizer's parameters to their default values and makes it trainable again (congigurations will not be reset)."""
 
+        self.tokenizer_type = None
         self.freq_vocab= None
         self.merge_rules = None
         self.token_to_id = None
@@ -208,12 +215,11 @@ class Tokenizer:
         self.is_trained = False
 
     def tokenize_word(self, word:str) -> list:
-        """Breaks the given word into subword token strings"""
-
+        """Breaks the given word into token strings"""
         letters = list(word)
         letters.append(self.WORD_END)
 
-        if self.merge_rules:
+        if self.tokenizer_type == 'subword':
             current_tokens = letters
             while True:
                 new_tokens = []
@@ -246,7 +252,7 @@ class Tokenizer:
                     break
             return current_tokens
         
-        else:
+        elif self.tokenizer_type == 'character':
             return letters
                 
     def tokenize_text(self, text:str) -> list:
@@ -258,13 +264,7 @@ class Tokenizer:
         tokens = []
         words = text.split()
 
-        # for word in words:
-        #     if self.is_special_token(word):
-        #         tokens.append(word)
-        #     else:
-        #         tokens.extend(self.tokenize_word(word))
-
-        for i in tqdm(range(len(words))):
+        for i in tqdm(range(len(words)), disable=not self.loading_bars):
             if self.is_special_token(words[i]):
                 tokens.append(words[i])
             else:
@@ -273,8 +273,8 @@ class Tokenizer:
         return tokens
         
     def encode(self, text:str) -> list:
-        """Converts(encodes) the given text into token IDs that can be used for input of model."""
-        
+        """Converts(encodes) the given text into token IDs."""
+
         tokens = self.tokenize_text(self.normalize(text))
 
         token_ids = []
@@ -282,7 +282,7 @@ class Tokenizer:
         for token in tokens:
             token_ids.append( self.token_to_id[str(token)] )
 
-        return token_ids[:-1] if not self.merge_rules == 0 else token_ids
+        return token_ids
 
     def decode(self, token_ids:list) -> str:
         """Converts(decodes) the given token IDs to readable text."""
@@ -299,19 +299,19 @@ class Tokenizer:
         return tokens
 
     def save_configs(self, save_path:str, save_name:str) -> None:
-        """Saves the tokenizer configurations and parametes in a json file in the given save path if it is not trained."""
+        """Saves the tokenizer configurations and parametes in a json file in the given path if it is trained."""
 
         if not self.is_trained:
             raise ValueError("Tokenizer must be trained first to save it.")
         
         configs = {
+            "tokenizer_type": self.tokenizer_type,
             "is_trained": self.is_trained,
             "allowed_chars": self.allowed_chars,
             "regex_rule": self.regex_rule.pattern,
-
-            "merge_rules": [list(pair) for pair in self.merge_rules],   # convert tuple -> list
+            "merge_rules": [list(pair) for pair in self.merge_rules] if self.tokenizer_type == 'subword' else None,
             "token_to_id": self.token_to_id,
-            "id_to_token": {str(k): v for k, v in self.id_to_token.items()},  # convert keys -> string
+            "id_to_token": {str(k): v for k, v in self.id_to_token.items()},
 
             "WORD_END": self.WORD_END,
             "special_tokens": self.special_tokens,
@@ -319,20 +319,19 @@ class Tokenizer:
         }
 
         with open(f"{save_path}/{save_name}.json", 'w', encoding='utf-8') as f:
-            json.dump(configs, f, ensure_ascii=False, indent=4)
+            dump(configs, f, ensure_ascii=False, indent=4)
 
     def load_configs(self, file_path:str) -> None:
         """Loads the tokenizer configurations and parameters from the given json file."""
 
         with open(file_path, 'r', encoding='utf-8') as f:
-            configs = json.load(f)
-
+            configs = load(f)
+        self.tokenizer_type = configs["tokenizer_type"]
         self.is_trained = configs["is_trained"]
         self.allowed_chars = configs["allowed_chars"]
         self.regex_rule = re.compile(configs["regex_rule"])
 
-        # convert lists → tuples
-        self.merge_rules = [tuple(pair) for pair in configs["merge_rules"]]
+        self.merge_rules = [tuple(pair) for pair in configs["merge_rules"]] if self.tokenizer_type == 'subword' else None
         self.token_to_id = configs["token_to_id"]
         self.id_to_token = {int(k): v for k, v in configs["id_to_token"].items()}
 
