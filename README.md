@@ -1,5 +1,5 @@
 # Alterra Chatbot
 
-A transformer based AI chatbot model built from scratch using pytorch
+This project is intended to be a transformer based AI chatbot model built and trained from scratch using pytorch.
 
-⚠️ Under developement.
+⚠️ Currently under developement.
